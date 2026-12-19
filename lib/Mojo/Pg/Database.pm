@@ -110,7 +110,7 @@ sub query {
 
   # Non-blocking
   $self->{waiting} = {cb => $cb, sth => $sth};
-  $self->{finish}  = [];
+  $self->{finish} ||= [];
   $self->_watch;
 }
 
@@ -188,7 +188,7 @@ sub _watch {
       my $err = defined $rv ? undef : $dbh->errstr;
 
       $self->$cb($err, $self->results_class->new(db => $self, sth => $sth, rv => $rv));
-      $self->_finish_when_safe(@{delete $self->{finish}}) if $self->{finish};
+      $self->_finish_when_safe(@{delete $self->{finish}}) if $self->{finish} && !$self->{waiting};
       $self->_unwatch unless $self->{waiting} || $self->is_listening;
     }
   )->watch($self->{handle}, 1, 0);

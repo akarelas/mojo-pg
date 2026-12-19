@@ -84,6 +84,66 @@ subtest 'Sequential non-blocking selects' => sub {
   is_deeply $result, [{one => 1}, {one => 1}, {two => 2}], 'right structure';
 };
 
+subtest 'Nested non-blocking selects with partially read results' => sub {
+  my $db  = $pg->db;
+  my $sql = 'SELECT g FROM generate_series(1, ?) AS g';
+  my ($timeout, @results);
+  for (1 .. 3) {
+    $db->query(
+      $sql, 3 => sub {
+        my ($db, $err, $results) = @_;
+        push @results, $err // $results->array->[0];
+        $db->query(
+          $sql, 3 => sub {
+            my ($db, $err, $results) = @_;
+            push @results, $err // $results->arrays->flatten->to_array;
+            Mojo::IOLoop->stop;
+          }
+        );
+      }
+    );
+    my $timer = Mojo::IOLoop->timer(3 => sub { $timeout++; Mojo::IOLoop->stop });
+    Mojo::IOLoop->start;
+    Mojo::IOLoop->remove($timer);
+    last if $timeout;
+  }
+  $db->disconnect if $timeout;
+  ok !$timeout, 'no timeout';
+  is_deeply \@results, [(1, [1, 2, 3]) x 3], 'right structure';
+};
+
+subtest 'Nested non-blocking select after releasing partially read results' => sub {
+  my $db  = $pg->db;
+  my $sql = 'SELECT g FROM generate_series(1, ?) AS g';
+  my ($timeout, @results);
+  for (1 .. 3) {
+    my $partial;
+    $db->query($sql, 3 => sub { $partial = pop; Mojo::IOLoop->stop });
+    Mojo::IOLoop->start;
+    push @results, $partial->array->[0];
+    $db->query(
+      'SELECT 1' => sub {
+        my ($db, $err, $results) = @_;
+        undef $partial;
+        $db->query(
+          $sql, 3 => sub {
+            my ($db, $err, $results) = @_;
+            push @results, $err // $results->arrays->flatten->to_array;
+            Mojo::IOLoop->stop;
+          }
+        );
+      }
+    );
+    my $timer = Mojo::IOLoop->timer(3 => sub { $timeout++; Mojo::IOLoop->stop });
+    Mojo::IOLoop->start;
+    Mojo::IOLoop->remove($timer);
+    last if $timeout;
+  }
+  $db->disconnect if $timeout;
+  ok !$timeout, 'no timeout';
+  is_deeply \@results, [(1, [1, 2, 3]) x 3], 'right structure';
+};
+
 subtest 'Connection cache' => sub {
   is $pg->max_connections, 1, 'right default';
   $pg->max_connections(5);
